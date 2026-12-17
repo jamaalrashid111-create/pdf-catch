@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>PDF Catch — Free Arcade Game</title>
+<meta name="description" content="Catch the falling PDF files, dodge the viruses! A fast, fun arcade game for phone and computer.">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{width:100%;height:100%;overflow:hidden;background:#071a3a;font-family:Arial,Helvetica,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+  #wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 20%,#1d6fe0 0%,#0b3d91 45%,#071a3a 100%)}
+  canvas{display:block;background:linear-gradient(#38a5f5 0%,#7cc7ff 45%,#d8f1ff 78%,#8fd07a 78.2%,#5da84c 100%);box-shadow:0 20px 60px rgba(0,0,0,.45);border-radius:12px}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="480" height="720"></canvas></div>
+<script>
+"use strict";
+const W=480,H=720;
+const cv=document.getElementById('game'),ctx=cv.getContext('2d');
+function resize(){
+  const s=Math.min(innerWidth/W,innerHeight/H);
+  cv.style.width=(W*s)+'px'; cv.style.height=(H*s)+'px';
+}
+addEventListener('resize',resize); resize();
+
+let state='menu'; // menu | play | pause | over
+let score=0,best=+(localStorage.getItem('pdfcatch_best')||0),lives=3,level=1,caught=0,combo=0,shake=0,flash=0;
+let items=[],particles=[],floaters=[],clouds=[],spawnT=0,last=0,time=0,soundOn=true;
+const player={x:W/2,y:H-92,w:104,h:62,target:W/2,speed:560};
+for(let i=0;i<7;i++)clouds.push({x:Math.random()*W,y:30+Math.random()*220,s:.6+Math.random(),v:8+Math.random()*18});
+
+let AC=null;
+function beep(f,d,type,vol){
+  if(!soundOn)return;
+  try{
+    AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+    if(AC.state==='suspended')AC.resume();
+    const o=AC.createOscillator(),g=AC.createGain();
+    o.type=type||'sine';o.frequency.value=f;
+    g.gain.setValueAtTime(vol||.12,AC.currentTime);
+    g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);
+    o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+d);
+  }catch(e){}
+}
+const sCatch=()=>{beep(740,.09,'sine',.14);setTimeout(()=>beep(1100,.12,'sine',.12),60)};
+const sGold=()=>{[660,880,1320].forEach((f,i)=>setTimeout(()=>beep(f,.14,'triangle',.15),i*70))};
+const sBad=()=>beep(150,.28,'sawtooth',.14);
+const sLevel=()=>{[523,659,784,1046].forEach((f,i)=>setTimeout(()=>beep(f,.16,'triangle',.14),i*90))};
+
+function reset(){score=0;lives=3;level=1;caught=0;combo=0;items=[];particles=[];floaters=[];spawnT=.3;player.x=player.target=W/2}
+function start(){reset();state='play';sLevel()}
+
+function spawn(){
+  const r=Math.random();
+  let type='pdf';
+  if(r<.16+level*.012)type='virus';
+  else if(r<.24)type='gold';
+  else if(r<.285)type='heart';
+  items.push({type,x:38+Math.random()*(W-76),y:-50,vy:150+level*28+Math.random()*90,vx:(Math.random()-.5)*40,rot:(Math.random()-.5)*.5,vr:(Math.random()-.5)*1.6,w:type==='virus'?52:46,h:type==='virus'?52:58});
+}
+function burst(x,y,c,n){for(let i=0;i<(n||14);i++){const a=Math.random()*Math.PI*2,v=60+Math.random()*220;particles.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-60,life:.7,c,s:2+Math.random()*4})}}
+function floater(x,y,t,c){floaters.push({x,y,t,c:c||'#fff',life:1})}
+
+function update(dt){
+  time+=dt; shake=Math.max(0,shake-dt*28); flash=Math.max(0,flash-dt*2.2);
+  clouds.forEach(c=>{c.x+=c.v*dt;if(c.x>W+90)c.x=-90});
+  particles=particles.filter(p=>(p.life-=dt)>0);
+  particles.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=420*dt});
+  floaters=floaters.filter(f=>(f.life-=dt)>0); floaters.forEach(f=>f.y-=55*dt);
+  if(state!=='play')return;
+
+  // keyboard movement
+  if(keys.left)player.target-=player.speed*dt;
+  if(keys.right)player.target+=player.speed*dt;
+  player.target=Math.max(player.w/2,Math.min(W-player.w/2,player.target));
+  player.x+=(player.target-player.x)*Math.min(1,dt*14);
+
+  spawnT-=dt;
+  if(spawnT<=0){spawn();spawnT=Math.max(.34,.92-level*.07)*(0.75+Math.random()*.5)}
+
+  for(const it of items){
+    it.y+=it.vy*dt; it.x+=it.vx*dt; it.rot+=it.vr*dt;
+    if(it.x<28||it.x>W-28)it.vx*=-1;
+    const hitY=player.y+6;
+    if(!it.done && it.y+it.h/2>=hitY && it.y<player.y+42 && Math.abs(it.x-player.x)<player.w/2+12){
+      it.done=true;
+      if(it.type==='virus'){
+        lives--;combo=0;shake=12;flash=1;sBad();burst(it.x,hitY,'#57e389',20);floater(it.x,hitY-20,'VIRUS! -1 ❤','#ff5a5a');
+        if(lives<=0)gameOver();
+      }else if(it.type==='heart'){
+        lives=Math.min(5,lives+1);sGold();burst(it.x,hitY,'#ff7aa8',18);floater(it.x,hitY-20,'+1 ❤','#ff4d7e');
+      }else{
+        combo++;caught++;
+        const pts=(it.type==='gold'?50:10)+(combo>=8?10:combo>=4?5:0);
+        score+=pts;
+        it.type==='gold'?sGold():sCatch();
+        burst(it.x,hitY,it.type==='gold'?'#ffd23f':'#ffffff',it.type==='gold'?22:12);
+        floater(it.x,hitY-20,'+'+pts+(combo>=4?'  x'+combo:''),it.type==='gold'?'#ffbf00':'#ffffff');
+        const nl=1+Math.floor(caught/12);
+        if(nl>level){level=nl;sLevel();floater(W/2,H/2-60,'LEVEL '+level+'!','#ffffff')}
+      }
+    }
+    if(!it.done && it.y>H-58){
+      it.done=true;
+      if(it.type==='pdf'||it.type==='gold'){
+        combo=0;
+        if(it.type==='pdf'){lives--;shake=7;sBad();floater(it.x,H-90,'MISSED!','#ff5a5a');if(lives<=0)gameOver()}
+      }
+    }
+  }
+  items=items.filter(i=>!i.done);
+}
+function gameOver(){
+  state='over';beep(220,.5,'triangle',.15);
+  if(score>best){best=score;try{localStorage.setItem('pdfcatch_best',best)}catch(e){}}
+}
+
+/* ---------- drawing ---------- */
+function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
+function text(t,x,y,size,c,align,weight){
+  ctx.font=(weight||'bold')+' '+size+'px Arial';ctx.textAlign=align||'center';ctx.textBaseline='middle';
+  ctx.lineWidth=Math.max(3,size/7);ctx.strokeStyle='rgba(6,30,70,.55)';ctx.strokeText(t,x,y);
+  ctx.fillStyle=c||'#fff';ctx.fillText(t,x,y);
+}
+function drawCloud(c){
+  ctx.save();ctx.translate(c.x,c.y);ctx.scale(c.s,c.s);ctx.fillStyle='rgba(255,255,255,.92)';
+  [[0,0,34],[30,4,26],[-30,6,24],[6,10,30]].forEach(p=>{ctx.beginPath();ctx.arc(p[0],p[1],p[2],0,7);ctx.fill()});
+  ctx.restore();
+}
+function drawPDF(it){
+  const gold=it.type==='gold';
+  ctx.save();ctx.translate(it.x,it.y);ctx.rotate(Math.sin(it.rot)*.35);
+  ctx.shadowColor='rgba(0,40,90,.35)';ctx.shadowBlur=8;ctx.shadowOffsetY=5;
+  ctx.fillStyle=gold?'#fff3c4':'#ffffff';rr(-23,-29,46,58,6);ctx.fill();
+  ctx.shadowBlur=0;ctx.shadowOffsetY=0;
+  ctx.fillStyle=gold?'#f5b800':'#e8262d';
+  ctx.beginPath();ctx.moveTo(9,-29);ctx.lineTo(23,-15);ctx.lineTo(9,-15);ctx.closePath();ctx.fill();
+  ctx.fillStyle='rgba(30,60,110,.28)';
+  [-6,2,10].forEach(y=>ctx.fillRect(-15,y,30,3));
+  ctx.fillStyle=gold?'#f5b800':'#e8262d';rr(-23,15,46,14,4);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='bold 11px Arial';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(gold?'★ PDF':'PDF',0,22.5);
+  ctx.restore();
+}
+function drawVirus(it){
+  ctx.save();ctx.translate(it.x,it.y);ctx.rotate(it.rot);
+  ctx.strokeStyle='#1f8a4c';ctx.lineWidth=5;ctx.lineCap='round';
+  for(let i=0;i<10;i++){const a=i/10*Math.PI*2;ctx.beginPath();ctx.moveTo(Math.cos(a)*16,Math.sin(a)*16);ctx.lineTo(Math.cos(a)*26,Math.sin(a)*26);ctx.stroke();
+    ctx.fillStyle='#2fbf6b';ctx.beginPath();ctx.arc(Math.cos(a)*28,Math.sin(a)*28,5,0,7);ctx.fill()}
+  const g=ctx.createRadialGradient(-6,-7,3,0,0,24);g.addColorStop(0,'#7dffa8');g.addColorStop(1,'#15924c');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,21,0,7);ctx.fill();
+  ctx.fillStyle='#0b5c2e';
+  [[-8,-4,4],[7,-9,3],[3,7,5],[-10,9,3]].forEach(p=>{ctx.beginPath();ctx.arc(p[0],p[1],p[2],0,7);ctx.fill()});
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(-6,-3,5,0,7);ctx.arc(8,-3,5,0,7);ctx.fill();
+  ctx.fillStyle='#102018';ctx.beginPath();ctx.arc(-6,-2,2.4,0,7);ctx.arc(8,-2,2.4,0,7);ctx.fill();
+  ctx.restore();
+}
+function drawHeart(it){
+  ctx.save();ctx.translate(it.x,it.y);const s=1+Math.sin(time*7)*.1;ctx.scale(s,s);
+  ctx.fillStyle='#ff3d6e';ctx.shadowColor='rgba(255,60,110,.6)';ctx.shadowBlur=14;
+  ctx.beginPath();ctx.moveTo(0,18);
+  ctx.bezierCurveTo(-30,-4,-18,-26,0,-12);ctx.bezierCurveTo(18,-26,30,-4,0,18);ctx.fill();
+  ctx.restore();
+}
+function drawPlayer(){
+  const x=player.x,y=player.y,bob=Math.sin(time*5)*2;
+  ctx.save();ctx.translate(x,y+bob);
+  // shadow
+  ctx.fillStyle='rgba(0,50,20,.25)';ctx.beginPath();ctx.ellipse(0,66,54,9,0,0,7);ctx.fill();
+  // folder back
+  ctx.fillStyle='#d98a00';rr(-52,-8,104,58,8);ctx.fill();
+  ctx.fillStyle='#f2a900';rr(-52,-18,48,16,6);ctx.fill();
+  // papers inside
+  ctx.fillStyle='#fff';ctx.save();ctx.rotate(-.07);rr(-36,-24,38,42,4);ctx.fill();ctx.restore();
+  ctx.save();ctx.rotate(.08);rr(2,-26,38,44,4);ctx.fill();
+  ctx.fillStyle='#e8262d';rr(2,6,38,11,3);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='bold 9px Arial';ctx.textAlign='center';ctx.fillText('PDF',21,12);ctx.restore();
+  // folder front
+  const g=ctx.createLinearGradient(0,0,0,56);g.addColorStop(0,'#ffc21f');g.addColorStop(1,'#f09a00');
+  ctx.fillStyle=g;rr(-52,2,104,52,9);ctx.fill();
+  ctx.strokeStyle='rgba(140,80,0,.5)';ctx.lineWidth=2;rr(-52,2,104,52,9);ctx.stroke();
+  // eyes
+  const look=Math.max(-4,Math.min(4,(player.target-player.x)*.08));
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(-15,24,9,0,7);ctx.arc(15,24,9,0,7);ctx.fill();
+  ctx.fillStyle='#17305c';ctx.beginPath();ctx.arc(-15+look,23,4.5,0,7);ctx.arc(15+look,23,4.5,0,7);ctx.fill();
+  ctx.strokeStyle='#7a4a00';ctx.lineWidth=3;ctx.lineCap='round';
+  ctx.beginPath();ctx.arc(0,34,10,.25*Math.PI,.75*Math.PI);ctx.stroke();
+  ctx.restore();
+}
+function button(x,y,w,h,label,c1,c2){
+  const g=ctx.createLinearGradient(0,y,0,y+h);g.addColorStop(0,c1);g.addColorStop(1,c2);
+  ctx.save();ctx.shadowColor='rgba(0,20,60,.4)';ctx.shadowBlur=12;ctx.shadowOffsetY=5;
+  ctx.fillStyle=g;rr(x-w/2,y,w,h,h/2);ctx.fill();ctx.restore();
+  ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=2.5;rr(x-w/2,y,w,h,h/2);ctx.stroke();
+  text(label,x,y+h/2+1,26,'#fff');
+  return {x:x-w/2,y,w,h};
+}
+let btnMain=null,btnSound={x:W-58,y:12,w:46,h:40},btnPause={x:W-112,y:12,w:46,h:40};
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.save();
+  if(shake>0)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  // sun + clouds + ground details
+  const sg=ctx.createRadialGradient(66,66,8,66,66,70);sg.addColorStop(0,'rgba(255,240,170,1)');sg.addColorStop(.45,'rgba(255,210,70,.95)');sg.addColorStop(1,'rgba(255,210,70,0)');
+  ctx.fillStyle=sg;ctx.beginPath();ctx.arc(66,66,70,0,7);ctx.fill();
+  clouds.forEach(drawCloud);
+  ctx.fillStyle='rgba(255,255,255,.16)';
+  for(let x=14;x<W;x+=46){ctx.beginPath();ctx.ellipse(x,H-34+((x*7)%29),15,4,0,0,7);ctx.fill()}
+
+  items.forEach(it=>it.type==='virus'?drawVirus(it):it.type==='heart'?drawHeart(it):drawPDF(it));
+  if(state!=='menu')drawPlayer();
+  particles.forEach(p=>{ctx.globalAlpha=Math.max(0,p.life*1.4);ctx.fillStyle=p.c;ctx.beginPath();ctx.arc(p.x,p.y,p.s,0,7);ctx.fill()});
+  ctx.globalAlpha=1;
+  floaters.forEach(f=>{ctx.globalAlpha=Math.min(1,f.life*1.6);text(f.t,f.x,f.y,f.t.length>7?30:24,f.c);ctx.globalAlpha=1});
+  ctx.restore();
+
+  if(flash>0){ctx.fillStyle='rgba(255,30,30,'+(flash*.22)+')';ctx.fillRect(0,0,W,H)}
+
+  // HUD
+  if(state==='play'||state==='pause'){
+    ctx.fillStyle='rgba(5,28,68,.72)';rr(10,10,238,46,23);ctx.fill();
+    text('★ '+score,28,34,25,'#ffd23f','left');
+    text('LV '+level,150,34,20,'#9fdcff','left');
+    let hearts='';for(let i=0;i<lives;i++)hearts+='❤';
+    ctx.font='18px Arial';ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillText(hearts,196,35);
+    // pause + sound buttons
+    [btnPause,btnSound].forEach(b=>{ctx.fillStyle='rgba(5,28,68,.72)';rr(b.x,b.y,b.w,b.h,14);ctx.fill()});
+    text(state==='pause'?'▶':'❚❚',btnPause.x+23,33,17,'#fff');
+    text(soundOn?'🔊':'🔇',btnSound.x+23,33,18,'#fff');
+  }
+
+  if(state==='menu'){
+    ctx.fillStyle='rgba(4,22,58,.35)';ctx.fillRect(0,0,W,H);
+    drawPDF({type:'pdf',x:92,y:150+Math.sin(time*2.2)*9,rot:.4});
+    drawPDF({type:'gold',x:388,y:132+Math.cos(time*2.4)*9,rot:-.3});
+    drawVirus({x:402,y:292+Math.sin(time*2.8)*7,rot:time*.7});
+    text('PDF',W/2,128,82,'#ffffff');
+    text('CATCH',W/2,196,82,'#ffd23f');
+    text('Catch the files. Dodge the viruses!',W/2,258,20,'#eaf6ff','center','bold');
+    // hero folder
+    const px=player.x,py=player.y;player.x=W/2;player.y=336;drawPlayer();player.x=px;player.y=py;
+    ctx.fillStyle='rgba(5,28,68,.78)';rr(52,428,W-104,112,18);ctx.fill();
+    text('📄 PDF  +10      ★ Gold PDF  +50',W/2,456,18,'#fff');
+    text('🦠 Virus  -1 ❤      ❤ Heart  +1 life',W/2,486,18,'#fff');
+    text('Move: touch / mouse / ← → keys',W/2,516,16,'#9fdcff');
+    btnMain=button(W/2,566,230,66,'▶  PLAY','#37d67a','#129a4e');
+    if(best>0)text('Best score: '+best,W/2,668,19,'#ffd23f');
+    text('by SomPDF • sompdf.com',W/2,H-20,14,'rgba(255,255,255,.9)');
+  }
+  if(state==='pause'){
+    ctx.fillStyle='rgba(4,22,58,.62)';ctx.fillRect(0,0,W,H);
+    text('PAUSED',W/2,280,52,'#fff');
+    btnMain=button(W/2,350,240,64,'▶  RESUME','#37d67a','#129a4e');
+  }
+  if(state==='over'){
+    ctx.fillStyle='rgba(4,22,58,.66)';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='rgba(255,255,255,.97)';rr(46,166,W-92,330,26);ctx.fill();
+    text('GAME OVER',W/2,222,42,'#e8262d');
+    text('Score',W/2,282,18,'#6b7c99');
+    // plain dark score (no stroke)
+    ctx.font='bold 64px Arial';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#12305f';ctx.fillText(score,W/2,330);
+    ctx.font='bold 19px Arial';ctx.fillStyle='#41577d';
+    ctx.fillText('Files caught: '+caught+'    •    Level: '+level,W/2,388);
+    ctx.fillStyle=score>=best&&score>0?'#e79a00':'#6b7c99';
+    ctx.fillText(score>=best&&score>0?'★ NEW BEST! ★':'Best: '+best,W/2,428);
+    btnMain=button(W/2,528,250,66,'↻  PLAY AGAIN','#ff9a1f','#e8262d');
+    text('Free PDF tools: sompdf.com',W/2,646,17,'#eaf6ff');
+  }
+}
+
+function loop(ts){
+  const dt=Math.min(.05,(ts-last)/1000||0);last=ts;
+  update(dt);draw();requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+/* ---------- input ---------- */
+const keys={left:false,right:false};
+addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A')keys.left=true;
+  if(e.key==='ArrowRight'||e.key==='d'||e.key==='D')keys.right=true;
+  if(e.key===' '||e.key==='Enter'){e.preventDefault();primary()}
+  if(e.key==='p'||e.key==='P'||e.key==='Escape')togglePause();
+});
+addEventListener('keyup',e=>{
+  if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A')keys.left=false;
+  if(e.key==='ArrowRight'||e.key==='d'||e.key==='D')keys.right=false;
+});
+function primary(){
+  if(state==='menu'||state==='over')start();
+  else if(state==='pause')state='play';
+}
+function togglePause(){if(state==='play')state='pause';else if(state==='pause')state='play'}
+function pos(e){
+  const r=cv.getBoundingClientRect();
+  const p=e.touches&&e.touches[0]?e.touches[0]:e;
+  return {x:(p.clientX-r.left)/r.width*W,y:(p.clientY-r.top)/r.height*H};
+}
+function inBtn(p,b){return b&&p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h}
+let dragging=false;
+function down(e){
+  e.preventDefault();
+  const p=pos(e);
+  if((state==='play'||state==='pause')&&inBtn(p,btnSound)){soundOn=!soundOn;return}
+  if((state==='play'||state==='pause')&&inBtn(p,btnPause)){togglePause();return}
+  if(state!=='play'){if(inBtn(p,btnMain))primary();return}
+  dragging=true;player.target=p.x;
+}
+function move(e){
+  if(state!=='play')return;
+  const p=pos(e);
+  if(dragging||e.type==='mousemove')player.target=p.x;
+}
+cv.addEventListener('mousedown',down);
+cv.addEventListener('mousemove',move);
+addEventListener('mouseup',()=>dragging=false);
+cv.addEventListener('touchstart',down,{passive:false});
+cv.addEventListener('touchmove',e=>{e.preventDefault();move(e)},{passive:false});
+cv.addEventListener('touchend',()=>dragging=false);
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='play')state='pause'});
+</script>
+</body>
+</html>
